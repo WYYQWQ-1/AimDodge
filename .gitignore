@@ -6,3 +6,9 @@ obj/
 *.suo
 *.zip
 *.tmp
+*.log
+*.bak
+*.bak_*
+.DS_Store
+Thumbs.db
+LocalPaths.props

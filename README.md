@@ -84,15 +84,55 @@ AimDodge 可独立运行，也已被 EventRotator 集成。
 
 - SPT 4.1.x
 - BepInEx 5
-- 可选：SAIN、BlackDiv、ISB Special Forces、EventRotator、GUS、Scourge
+- 可选：SAIN、BlackDiv、ISB Special Forces、EventRotator
 - 未安装可选 Mod 时，模块仍可正常加载
 
 ## 设计边界
 
 - 只控制移动、姿势、头部和侧身等输出，不替代 AI 的索敌、射击或战术决策。
-- 对 SAIN 与 Scourge 保留其战斗逻辑和状态所有权。
+- 对 SAIN 与 ISB 保留其战斗逻辑和状态所有权。
 - 使用纯身份白名单判定兼容性，不依赖 Mod 是否安装作为唯一判断条件。
+
+## 从源码编译
+
+仓库里不含游戏程序集，`AimDodge.csproj` 用 `HintPath` 指向本机的 SPT 安装位置，**每个人第一次编译前要先改成自己的路径**。
+
+需要引用的 DLL（7 个）：
+
+```
+<SPT 根目录>\BepInEx\core\BepInEx.dll
+<SPT 根目录>\BepInEx\core\0Harmony.dll
+<SPT 根目录>\EscapeFromTarkov_Data\Managed\Comfort.dll
+<SPT 根目录>\EscapeFromTarkov_Data\Managed\UnityEngine.dll
+<SPT 根目录>\EscapeFromTarkov_Data\Managed\UnityEngine.CoreModule.dll
+<SPT 根目录>\EscapeFromTarkov_Data\Managed\UnityEngine.PhysicsModule.dll
+<SPT 根目录>\EscapeFromTarkov_Data\Managed\Assembly-CSharp.dll
+```
+
+两种做法任选：
+
+1. **直接改**：把 `AimDodge.csproj` 里 7 条 `HintPath` 换成你自己的路径；
+2. **用属性覆盖**（不改仓库文件）：在项目同目录建一个 `LocalPaths.props`，内容如下，然后在 `AimDodge.csproj` 顶部 `<Project ...>` 之后加一行 `<Import Project="LocalPaths.props" Condition="Exists('LocalPaths.props')" />`。
+
+```xml
+<Project>
+  <PropertyGroup>
+    <SPT_DIR>D:\PureEFTv4.1\EFTv4.1</SPT_DIR>
+  </PropertyGroup>
+</Project>
+```
+
+编译：
+
+```
+dotnet build -c Release
+```
+
+产物在 `bin/Release/netstandard2.1/AimDodge.dll`，复制到 `<SPT 根目录>\BepInEx\plugins\AimDodge\` 即可。
+
+> `bin/`、`obj/` 已在 `.gitignore` 中忽略，不会被提交。
 
 ## 许可证
 
 本项目使用 [MIT License](LICENSE)。
+
