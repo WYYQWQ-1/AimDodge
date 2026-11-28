@@ -1,0 +1,236 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using EFT;
+using UnityEngine;
+
+namespace AimDodge;
+
+internal static class FikaAdapter
+{
+    private const double ReflectionRetrySeconds = 2d;
+    private static Type _backendType;
+    private static Type _coopHandlerType;
+    private static PropertyInfo _clientTypeProperty;
+    private static PropertyInfo _isServerProperty;
+    private static PropertyInfo _isHeadlessProperty;
+    private static PropertyInfo _humanPlayersProperty;
+    private static UnityEngine.Object _coopHandler;
+    private static bool _reflectionAttempted;
+    private static double _nextReflectionRetry;
+    private static bool _fikaPresence;
+    private static bool _presenceProbed;
+    private static float _nextPresenceProbe;
+    private static float _nextCoopPresenceProbe;
+    private static bool _coopPresence;
+    private static float _nextAimPrune;
+    private static readonly Dictionary<Player, AimRotationSample> AimSamples = new();
+    private static readonly List<Player> AimSamplePruneBuffer = new();
+
+    private sealed class AimRotationSample
+    {
+        internal Quaternion Rotation;
+        internal float At;
+    }
+
+    internal static bool IsFikaSession
+    {
+        get
+        {
+            if (!TryEnsureReflection())
+                return IsFikaPresent();
+            try
+            {
+                object clientType = _clientTypeProperty?.GetValue(null);
+                if (clientType == null) return true;
+                int value = Convert.ToInt32(clientType);
+                bool hasCoopHandler = value == 0 && HasActiveCoopHandler();
+                return IsSessionClientType(value, hasCoopHandler);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+    }
+
+    internal static bool IsSessionClientType(int clientType, bool hasActiveCoopHandler)
+    {
+        return clientType != 0 || hasActiveCoopHandler;
+    }
+
+    private static bool HasActiveCoopHandler()
+    {
+        if (_coopHandler != null)
+        {
+            _coopPresence = true;
+            return true;
+        }
+        float now = Time.realtimeSinceStartup;
+        if (now < _nextCoopPresenceProbe) return _coopPresence;
+        _nextCoopPresenceProbe = now + 0.5f;
+        try
+        {
+            _coopHandler = UnityEngine.Object.FindObjectOfType(_coopHandlerType);
+            _coopPresence = _coopHandler != null;
+        }
+        catch
+        {
+            _coopPresence = true;
+        }
+        return _coopPresence;
+    }
+
+    internal static bool IsAuthority
+    {
+        get
+        {
+            if (!TryEnsureReflection()) return false;
+            return GetBoolean(_isServerProperty);
+        }
+    }
+
+    internal static bool IsHeadless
+    {
+        get
+        {
+            if (!TryEnsureReflection()) return false;
+            return GetBoolean(_isHeadlessProperty);
+        }
+    }
+
+    internal static IList GetHumanPlayers()
+    {
+        if (!IsAuthority || !TryEnsureReflection()) return null;
+        try
+        {
+            if (_coopHandler == null)
+                _coopHandler = UnityEngine.Object.FindObjectOfType(_coopHandlerType);
+            if (_coopHandler == null) return null;
+            return _humanPlayersProperty?.GetValue(_coopHandler) as IList;
+        }
+        catch
+        {
+            _coopHandler = null;
+            return null;
+        }
+    }
+
+    internal static bool TryGetAimRay(Player player, out Vector3 origin, out Quaternion rotation,
+        out float yawSpeed)
+    {
+        origin = default;
+        rotation = Quaternion.identity;
+        yawSpeed = 0f;
+        if (player == null || player.IsAI || player.IsYourPlayer
+            || player.ActiveHealthController?.IsAlive != true) return false;
+
+        var view = player.Rotation;
+        if (!IsFinite(view.x) || !IsFinite(view.y)) return false;
+        rotation = Quaternion.Euler(view.y, view.x, 0f);
+        var head = player.PlayerBones?.Head;
+        origin = head?.Original != null
+            ? head.position + rotation * new Vector3(0f, 0f, 0.1f)
+            : player.Position + new Vector3(0f, 1.6f, 0f);
+        if (!IsFinite(origin)) return false;
+
+        float now = Time.time;
+        if (AimSamples.TryGetValue(player, out var sample) && sample != null)
+        {
+            float elapsed = now - sample.At;
+            if (elapsed > 0f && elapsed <= 0.25f)
+                yawSpeed = DodgePolicy.CalculateCameraYawSpeed(sample.Rotation, rotation, elapsed);
+            if (Quaternion.Angle(sample.Rotation, rotation) > 0.01f)
+            {
+                sample.Rotation = rotation;
+                sample.At = now;
+            }
+        }
+        else
+        {
+            AimSamples[player] = new AimRotationSample { Rotation = rotation, At = now };
+        }
+        return true;
+    }
+
+    internal static void PruneAimSamples(IList humans, float now)
+    {
+        if (now < _nextAimPrune) return;
+        _nextAimPrune = now + 5f;
+        AimSamplePruneBuffer.Clear();
+        AimSamplePruneBuffer.AddRange(AimSamples.Keys);
+        for (int i = 0; i < AimSamplePruneBuffer.Count; i++)
+        {
+            var player = AimSamplePruneBuffer[i];
+            if (player == null || humans == null || !humans.Contains(player))
+                AimSamples.Remove(player);
+        }
+        AimSamplePruneBuffer.Clear();
+    }
+
+    internal static void Reset()
+    {
+        AimSamples.Clear();
+        AimSamplePruneBuffer.Clear();
+        _coopHandler = null;
+        _nextAimPrune = 0f;
+    }
+
+    private static bool TryEnsureReflection()
+    {
+        IsFikaPresent();
+        if (_reflectionAttempted && _clientTypeProperty != null && _isServerProperty != null
+            && _isHeadlessProperty != null && _humanPlayersProperty != null) return true;
+        double now = Time.realtimeSinceStartup;
+        if (_reflectionAttempted && now < _nextReflectionRetry) return false;
+        _reflectionAttempted = true;
+        _nextReflectionRetry = now + ReflectionRetrySeconds;
+        try
+        {
+            _backendType ??= Type.GetType("Fika.Core.Main.Utils.FikaBackendUtils, Fika.Core", throwOnError: false);
+            _coopHandlerType ??= Type.GetType("Fika.Core.Main.Components.CoopHandler, Fika.Core", throwOnError: false);
+            if (_backendType == null || _coopHandlerType == null) return false;
+            _clientTypeProperty ??= _backendType.GetProperty("ClientType", BindingFlags.Public | BindingFlags.Static);
+            _isServerProperty ??= _backendType.GetProperty("IsServer", BindingFlags.Public | BindingFlags.Static);
+            _isHeadlessProperty ??= _backendType.GetProperty("IsHeadless", BindingFlags.Public | BindingFlags.Static);
+            _humanPlayersProperty ??= _coopHandlerType.GetProperty("HumanPlayers", BindingFlags.Public | BindingFlags.Instance);
+            return _clientTypeProperty != null && _isServerProperty != null
+                && _isHeadlessProperty != null && _humanPlayersProperty != null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsFikaPresent()
+    {
+        if (_fikaPresence) return true;
+        if (!_presenceProbed || Time.realtimeSinceStartup >= _nextPresenceProbe)
+        {
+            _presenceProbed = true;
+            _nextPresenceProbe = Time.realtimeSinceStartup + 5f;
+            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < assemblies.Length; i++)
+            {
+                var name = assemblies[i].GetName().Name;
+                if (name != null && name.StartsWith("Fika", StringComparison.OrdinalIgnoreCase))
+                {
+                    _fikaPresence = true;
+                    break;
+                }
+            }
+        }
+        return _fikaPresence;
+    }
+
+    private static bool GetBoolean(PropertyInfo property)
+    {
+        try { return property?.GetValue(null) is true; }
+        catch { return false; }
+    }
+
+    private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+    private static bool IsFinite(Vector3 value) => IsFinite(value.x) && IsFinite(value.y) && IsFinite(value.z);
+}

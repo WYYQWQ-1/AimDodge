@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>AimDodge.Tests</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>D:\PureEFTv4.1\EFTv4.1\EscapeFromTarkov_Data\Managed\UnityEngine.CoreModule.dll</HintPath><Private>true</Private></Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\AimDodge\DodgeMode.cs" Link="DodgeMode.cs" />
+    <Compile Include="..\AimDodge\DodgePolicy.cs" Link="DodgePolicy.cs" />
+    <Compile Include="..\AimDodge\BotCompatibilityPolicy.cs" Link="BotCompatibilityPolicy.cs" />
+    <Compile Include="..\AimDodge\FireReactionPolicy.cs" Link="FireReactionPolicy.cs" />
+  </ItemGroup>
+</Project>
