@@ -24,6 +24,9 @@
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <Compile Include="Program.cs" />
     <Compile Include="..\AimDodge\*.cs" />
+    <!-- Fika.Core targets netstandard2.1; the net48 source-hosted probe skips the Fika packet files. -->
+    <Compile Remove="..\AimDodge\FikaCameraLink.cs" />
+    <Compile Remove="..\AimDodge\AimCameraPacket.cs" />
     <Reference Include="BepInEx"><HintPath>D:\PureEFTv4.1\EFTv4.1\BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>D:\PureEFTv4.1\EFTv4.1\BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Comfort"><HintPath>D:\PureEFTv4.1\EFTv4.1\EscapeFromTarkov_Data\Managed\Comfort.dll</HintPath><Private>false</Private></Reference>

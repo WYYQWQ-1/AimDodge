@@ -127,7 +127,13 @@ internal static class Program
         var pluginVersion = pluginAttribute?.GetType().GetField("Version")?.GetValue(pluginAttribute)
             ?? pluginAttribute?.GetType().GetProperty("Version")?.GetValue(pluginAttribute);
 #if AIMDODGE_STANDALONE
-        Check("Plugin package version is 1.0.1", pluginVersion?.ToString() == "1.0.1");
+        Check("Plugin package version is 1.0.2", pluginVersion?.ToString() == "1.0.2");
+        var fikaDependency = Array.Find(pluginType.GetCustomAttributes(false),
+            attribute => attribute.GetType().FullName == "BepInEx.BepInDependency"
+                && attribute.GetType().GetProperty("DependencyGUID")?.GetValue(attribute) as string == "com.fika.core");
+        Check("Plugin declares Fika as an optional soft dependency",
+            fikaDependency != null
+            && Convert.ToInt32(fikaDependency.GetType().GetProperty("Flags")?.GetValue(fikaDependency)) == 2);
         Check("Plugin author metadata remains Kirisame dish",
             mod.GetCustomAttribute<AssemblyCompanyAttribute>()?.Company == "Kirisame dish");
 #else
@@ -234,15 +240,23 @@ internal static class Program
             && (bool)fikaSessionPolicy.Invoke(null, new object[] { 0, true })
             && (bool)fikaSessionPolicy.Invoke(null, new object[] { 1, false })
             && (bool)fikaSessionPolicy.Invoke(null, new object[] { 2, false }));
-        Check("Fika integration remains reflection-only with no hard assembly dependency",
+        Check("Fika core stays reflection-only; the camera link is an optional soft dependency",
             fikaAdapter != null
-            && !referencedAssemblies.Any(name => name.Equals("Fika.Core", StringComparison.OrdinalIgnoreCase)));
+            && fikaAdapter.GetMethod("TryInitializeCameraLink", Static) != null
+            && !fikaAdapter.GetFields(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                .Any(field => field.FieldType.FullName != null && field.FieldType.FullName.StartsWith("Fika.", StringComparison.Ordinal)));
+        Check("Fika camera link ships only alongside the Fika.Core reference",
+            mod.GetType("AimDodge.FikaCameraLink", false) == null
+            || referencedAssemblies.Any(name => name.Equals("Fika.Core", StringComparison.OrdinalIgnoreCase)));
         Check("Fika adapter exposes session, authority, headless and human-player contracts",
             fikaAdapter.GetProperty("IsFikaSession", Static)?.PropertyType == typeof(bool)
             && fikaAdapter.GetProperty("IsAuthority", Static)?.PropertyType == typeof(bool)
             && fikaAdapter.GetProperty("IsHeadless", Static)?.PropertyType == typeof(bool)
             && fikaAdapter.GetMethod("GetHumanPlayers", Static) != null
-            && fikaAdapter.GetMethod("TryGetAimRay", Static) != null);
+            && fikaAdapter.GetMethod("TryGetAimRay", Static) != null
+            && fikaAdapter.GetMethod("StoreRemoteView", Static) != null
+            && fikaAdapter.GetMethod("TryGetRemoteView", Static) != null
+            && fikaAdapter.GetMethod("TryInitializeCameraLink", Static) != null);
         var canDriveBots = runtimeType.GetMethod("CanDriveBots", Static);
         Check("Every bot-writing entry point passes through the Fika authority gate",
             canDriveBots != null
@@ -546,17 +560,25 @@ internal static class Program
         var directFireTargetParameters = scanner?.GetMethod("TryFindDirectFireTarget",
             BindingFlags.Static | BindingFlags.NonPublic)?.GetParameters();
         Check("Direct fire attribution distinguishes a hit from a definitive obstruction",
-            directFireTargetParameters?.Length == 9
+            directFireTargetParameters?.Length == 10
             && directFireTargetParameters[4].IsOut
             && directFireTargetParameters[5].IsOut
-            && directFireTargetParameters[5].ParameterType == typeof(bool).MakeByRefType());
+            && directFireTargetParameters[5].ParameterType == typeof(bool).MakeByRefType()
+            && directFireTargetParameters[9].IsOptional
+            && directFireTargetParameters[9].ParameterType.IsGenericType
+            && directFireTargetParameters[9].ParameterType.GetGenericTypeDefinition() == typeof(Nullable<>)
+            && directFireTargetParameters[9].ParameterType.GetGenericArguments()[0].FullName == "AimDodge.RemoteAimView");
         var nearFireTargetParameters = scanner?.GetMethod("FindNearShotTarget",
             BindingFlags.Static | BindingFlags.NonPublic)?.GetParameters();
         Check("Near-miss attribution distinguishes no candidate from blocked candidates",
-            nearFireTargetParameters?.Length == 8
+            nearFireTargetParameters?.Length == 9
             && nearFireTargetParameters[4].IsOut
             && nearFireTargetParameters[5].IsOut
-            && nearFireTargetParameters[5].ParameterType == typeof(bool).MakeByRefType());
+            && nearFireTargetParameters[5].ParameterType == typeof(bool).MakeByRefType()
+            && nearFireTargetParameters[8].IsOptional
+            && nearFireTargetParameters[8].ParameterType.IsGenericType
+            && nearFireTargetParameters[8].ParameterType.GetGenericTypeDefinition() == typeof(Nullable<>)
+            && nearFireTargetParameters[8].ParameterType.GetGenericArguments()[0].FullName == "AimDodge.RemoteAimView");
         Check("Fire attribution exposes its obstruction-aware crosshair fallback policy",
             mod.GetType("AimDodge.FireTargetGeometry", true)?.GetMethod("AllowsCrosshairFallback",
                 BindingFlags.Static | BindingFlags.NonPublic)?.ReturnType == typeof(bool));
