@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using EFT;
+using EFT.HealthSystem;
 using UnityEngine;
 
 namespace AimDodge;
@@ -10,6 +11,7 @@ namespace AimDodge;
 internal static class FikaAdapter
 {
     private const double ReflectionRetrySeconds = 2d;
+    private const float RemoteViewMaxAge = 0.5f;
     private static Type _backendType;
     private static Type _coopHandlerType;
     private static PropertyInfo _clientTypeProperty;
@@ -27,11 +29,26 @@ internal static class FikaAdapter
     private static float _nextAimPrune;
     private static readonly Dictionary<Player, AimRotationSample> AimSamples = new();
     private static readonly List<Player> AimSamplePruneBuffer = new();
+    private static readonly Dictionary<string, RemoteViewSample> RemoteViews = new();
+    private static bool _cameraLinkTried;
+    internal static Action ClientCameraTick;
 
     private sealed class AimRotationSample
     {
         internal Quaternion Rotation;
         internal float At;
+    }
+
+    private readonly struct RemoteViewSample
+    {
+        internal RemoteAimView View { get; }
+        internal float ReceivedAt { get; }
+
+        internal RemoteViewSample(RemoteAimView view, float receivedAt)
+        {
+            View = view;
+            ReceivedAt = receivedAt;
+        }
     }
 
     internal static bool IsFikaSession
@@ -123,8 +140,9 @@ internal static class FikaAdapter
         origin = default;
         rotation = Quaternion.identity;
         yawSpeed = 0f;
-        if (player == null || player.IsAI || player.IsYourPlayer
-            || player.ActiveHealthController?.IsAlive != true) return false;
+        if (player == null || player.IsAI || player.IsYourPlayer) return false;
+        var health = player.HealthController;
+        if (health == null || !health.IsAlive) return false;
 
         var view = player.Rotation;
         if (!IsFinite(view.x) || !IsFinite(view.y)) return false;
@@ -173,8 +191,45 @@ internal static class FikaAdapter
     {
         AimSamples.Clear();
         AimSamplePruneBuffer.Clear();
+        RemoteViews.Clear();
         _coopHandler = null;
         _nextAimPrune = 0f;
+    }
+
+    internal static void StoreRemoteView(Player player, RemoteAimView view)
+    {
+        if (player == null) return;
+        string profileId = player.ProfileId;
+        if (string.IsNullOrEmpty(profileId)) return;
+        RemoteViews[profileId] = new RemoteViewSample(view, Time.time);
+    }
+
+    internal static bool TryGetRemoteView(Player player, out RemoteAimView view)
+    {
+        view = default;
+        if (player == null) return false;
+        string profileId = player.ProfileId;
+        if (string.IsNullOrEmpty(profileId) || !RemoteViews.TryGetValue(profileId, out var sample)) return false;
+        float age = Time.time - sample.ReceivedAt;
+        if (age < 0f || age > RemoteViewMaxAge) return false;
+        view = sample.View;
+        return true;
+    }
+
+    internal static void TryInitializeCameraLink()
+    {
+        if (_cameraLinkTried || !IsFikaPresent()) return;
+        _cameraLinkTried = true;
+        try
+        {
+            Type type = typeof(FikaAdapter).Assembly.GetType("AimDodge.FikaCameraLink", throwOnError: false);
+            MethodInfo method = type?.GetMethod("Initialize", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+            method?.Invoke(null, null);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning("[AimDodge] Fika camera sync init failed: " + ex.Message);
+        }
     }
 
     private static bool TryEnsureReflection()

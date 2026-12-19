@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using Comfort.Common;
 using EFT;
 using EFT.Ballistics;
+using EFT.HealthSystem;
 using EFT.InventoryLogic;
 using UnityEngine;
 
@@ -27,8 +28,19 @@ internal static class AimDodgeRuntime
     private static readonly ScanCadence ScanTiming = new();
     private static int _trackedCursor;
     private static int _humanCursor;
+    private static int _humanTrackedCursor;
+    private static float _nextFikaDiag;
     private static float _nextWarning;
     private static bool _initialized;
+
+    private sealed class SourceLogState
+    {
+        internal string Source;
+        internal float LastAt;
+        internal float FikaLoggedAt;
+    }
+
+    private static readonly ConditionalWeakTable<BotOwner, SourceLogState> DebugSourceStates = new();
 
     internal static void Initialize(Plugin plugin)
     {
@@ -44,6 +56,8 @@ internal static class AimDodgeRuntime
         ScanTiming.Reset(plugin.ScanInterval);
         _trackedCursor = 0;
         _humanCursor = 0;
+        _humanTrackedCursor = 0;
+        _nextFikaDiag = 0f;
         FikaAdapter.Reset();
         _initialized = true;
         Plugin.Log.LogInfo($"[AimDodge] Ready. Mode={plugin.Mode}, duration={plugin.Duration:0.00}s, cooldown={plugin.Cooldown:0.00}s.");
@@ -73,6 +87,7 @@ internal static class AimDodgeRuntime
             {
                 DiscardLocalControl();
                 _world = null;
+                FikaAdapter.ClientCameraTick?.Invoke();
                 return;
             }
 
@@ -115,7 +130,7 @@ internal static class AimDodgeRuntime
                     var target = AimScanner.FindLocalPlayerTarget(localPlayer, camera);
                     if (target.HasValue)
                     {
-                        ObserveOrStart(target.Value, camera, now);
+                        ObserveOrStart(target.Value, camera, now, false, 0f, "local-aim");
                         directTarget = target.Value.Bot;
                     }
                     RefreshTrackedTargets(localPlayer, camera, directTarget, now);
@@ -190,7 +205,7 @@ internal static class AimDodgeRuntime
     internal static bool HasPendingRestores => PendingRestores.Count > 0;
 
     private static bool ObserveOrStart(AimObservation observation, Camera camera, float now,
-        bool ignoreReadyAt = false, float firePressureDuration = 0f)
+        bool ignoreReadyAt = false, float firePressureDuration = 0f, string source = null)
     {
         if (!CanDriveBots(out _)) return false;
         var bot = observation.Bot;
@@ -199,6 +214,7 @@ internal static class AimDodgeRuntime
         if (active != null)
         {
             active.Observe(now, observation, camera, GetExpectedObservationGap());
+            LogSourceObservation(bot, active.Kind, source, now);
             return true;
         }
 
@@ -243,8 +259,39 @@ internal static class AimDodgeRuntime
         }
 
         if (Plugin.Instance.DebugLog)
-            Plugin.Log.LogInfo($"[AimDodge] {bot.ProfileId} started {state.Kind}; family={BotCompatibility.Classify(bot)}, region={observation.Region}, offset={observation.ViewportOffset.X:0.00},{observation.ViewportOffset.Y:0.00}, tracked={observation.Tracked}, mover={bot.Mover.GetType().Name}, pose={state.Player.PoseLevel:0.00}, target={bot.Mover.TargetPose:0.00}, sprint={state.Player.IsSprintEnabled}, moverSprint={bot.Mover.Sprinting}, sain={state.HasSain}, failure={state.LastPoseFailure ?? "none"}.");
+            Plugin.Log.LogInfo($"[AimDodge] {bot.ProfileId} started {state.Kind}; family={BotCompatibility.Classify(bot)}, region={observation.Region}, offset={observation.ViewportOffset.X:0.00},{observation.ViewportOffset.Y:0.00}, tracked={observation.Tracked}, mover={bot.Mover.GetType().Name}, pose={state.Player.PoseLevel:0.00}, target={bot.Mover.TargetPose:0.00}, sprint={state.Player.IsSprintEnabled}, moverSprint={bot.Mover.Sprinting}, sain={state.HasSain}, failure={state.LastPoseFailure ?? "none"}, source={source ?? "unknown"}.");
+        RecordDebugSource(bot, source, now);
         return true;
+    }
+
+    private static void RecordDebugSource(BotOwner bot, string source, float now)
+    {
+        if (!Plugin.Instance.DebugLog || source == null || bot == null) return;
+        if (!DebugSourceStates.TryGetValue(bot, out var value))
+        {
+            value = new SourceLogState();
+            DebugSourceStates.Add(bot, value);
+        }
+        value.Source = source;
+        value.LastAt = now;
+        if (source.StartsWith("fika-", StringComparison.Ordinal)) value.FikaLoggedAt = now;
+    }
+
+    private static void LogSourceObservation(BotOwner bot, DodgeKind kind, string source, float now)
+    {
+        if (!Plugin.Instance.DebugLog || source == null || bot == null) return;
+        bool isFika = source.StartsWith("fika-", StringComparison.Ordinal);
+        DebugSourceStates.TryGetValue(bot, out var value);
+        if (isFika)
+        {
+            if (value != null && now - value.FikaLoggedAt < 1f) return;
+        }
+        else if (value != null && (string.Equals(value.Source, source, StringComparison.Ordinal) || now - value.LastAt < 1f))
+        {
+            return;
+        }
+        RecordDebugSource(bot, source, now);
+        Plugin.Log.LogInfo($"[AimDodge] {bot.ProfileId} observed via {source}; active={kind}, t={now:0.000}.");
     }
 
     private static float GetObservationPeriod()
@@ -269,30 +316,84 @@ internal static class AimDodgeRuntime
             var state = Active[index];
             if (ReferenceEquals(state.Bot, directTarget)) continue;
             var candidate = AimScanner.FindTrackedTarget(state.Bot, localPlayer, camera);
-            if (candidate.HasValue) ObserveOrStart(candidate.Value, camera, now);
+            if (candidate.HasValue) ObserveOrStart(candidate.Value, camera, now, false, 0f, "local-tracked");
         }
         _trackedCursor = (_trackedCursor + checks) % count;
+    }
+
+    private static void RefreshTrackedTargetsForView(Player human, RemoteAimView view, BotOwner directTarget, float now)
+    {
+        int count = Active.Count;
+        if (count == 0) return;
+        int checks = Math.Min(count, MaxTrackedChecksPerScan);
+        if (_humanTrackedCursor >= count) _humanTrackedCursor = 0;
+        for (int i = 0; i < checks; i++)
+        {
+            int index = (_humanTrackedCursor + i) % count;
+            var state = Active[index];
+            if (ReferenceEquals(state.Bot, directTarget)) continue;
+            var candidate = AimScanner.FindViewTrackedTarget(state.Bot, human, view);
+            if (candidate.HasValue) ObserveOrStart(candidate.Value, null, now, false, 0f, "fika-tracked");
+        }
+        _humanTrackedCursor = (_humanTrackedCursor + checks) % count;
     }
 
     private static void ScanFikaHumans(float now)
     {
         var humans = FikaAdapter.GetHumanPlayers();
-        if (humans == null) return;
+        bool diag = Plugin.Instance.DebugLog && now >= _nextFikaDiag;
+        if (diag) _nextFikaDiag = now + 2f;
+        if (humans == null)
+        {
+            if (diag) Plugin.Log.LogInfo($"[AimDodge] fika-scan humans=0 scanned=0 eligible=0 rays=0 views=0 targets=0 (unavailable); t={now:0.000}.");
+            return;
+        }
         FikaAdapter.PruneAimSamples(humans, now);
-        if (humans.Count == 0) return;
+        if (humans.Count == 0)
+        {
+            if (diag) Plugin.Log.LogInfo($"[AimDodge] fika-scan humans=0 scanned=0 eligible=0 rays=0 views=0 targets=0; t={now:0.000}.");
+            return;
+        }
         int checks = Math.Min(humans.Count, MaxTrackedChecksPerScan);
         if (_humanCursor >= humans.Count) _humanCursor = 0;
+        int eligibleCount = 0;
+        int rayCount = 0;
+        int viewCount = 0;
+        int targetCount = 0;
         for (int i = 0; i < checks; i++)
         {
             int index = (_humanCursor + i) % humans.Count;
-            if (humans[index] is not Player player || player.IsAI || player.IsYourPlayer
-                || player.ActiveHealthController?.IsAlive != true) continue;
-            if (!FikaAdapter.TryGetAimRay(player, out var origin, out var rotation, out var yawSpeed))
-                continue;
-            var target = AimScanner.FindHumanAimTarget(player, origin, rotation, yawSpeed);
-            if (target.HasValue) ObserveOrStart(target.Value, null, now);
+            if (humans[index] is not Player player || player.IsAI || player.IsYourPlayer) continue;
+            var health = player.HealthController;
+            if (health == null || !health.IsAlive) continue;
+            eligibleCount++;
+            if (FikaAdapter.TryGetRemoteView(player, out var view))
+            {
+                viewCount++;
+                var viewAim = AimScanner.FindViewAimTarget(player, view);
+                BotOwner directTarget = null;
+                if (viewAim.HasValue)
+                {
+                    targetCount++;
+                    ObserveOrStart(viewAim.Value, null, now, false, 0f, "fika-aim");
+                    directTarget = viewAim.Value.Bot;
+                }
+                RefreshTrackedTargetsForView(player, view, directTarget, now);
+            }
+            else if (FikaAdapter.TryGetAimRay(player, out var origin, out var rotation, out var yawSpeed))
+            {
+                rayCount++;
+                var target = AimScanner.FindHumanAimTarget(player, origin, rotation, yawSpeed);
+                if (target.HasValue)
+                {
+                    targetCount++;
+                    ObserveOrStart(target.Value, null, now, false, 0f, "fika-aim");
+                }
+            }
         }
         _humanCursor = (_humanCursor + checks) % humans.Count;
+        if (diag)
+            Plugin.Log.LogInfo($"[AimDodge] fika-scan humans={humans.Count} scanned={checks} eligible={eligibleCount} rays={rayCount} views={viewCount} targets={targetCount}; t={now:0.000}.");
     }
 
     private static DodgeKind ChooseKind(BotOwner bot)
@@ -336,8 +437,9 @@ internal static class AimDodgeRuntime
         {
             if (!_initialized || Plugin.Instance == null || !Plugin.Instance.Enabled
                 || !Plugin.Instance.FireDodgeAvailable || !Plugin.Instance.EnableFireDodgeBoost
-                || shooter == null || shooter.IsAI
-                || shooter.ActiveHealthController?.IsAlive != true
+                || shooter == null || shooter.IsAI) return;
+            var shooterHealth = shooter.HealthController;
+            if (shooterHealth == null || !shooterHealth.IsAlive
                 || ammo == null || ammo.InitialSpeed <= 0f
                 || !IsFinite(shotPosition) || !IsFinite(shotDirection)
                 || shotDirection.sqrMagnitude <= 0.000001f) return;
@@ -354,7 +456,9 @@ internal static class AimDodgeRuntime
             AimObservation? observation;
             if (remote)
             {
-                observation = AimScanner.FindHumanFireTarget(shooter, shotPosition, shotDirection);
+                observation = FikaAdapter.TryGetRemoteView(shooter, out var view)
+                    ? AimScanner.FindViewFireTarget(shooter, view, shotPosition, shotDirection)
+                    : AimScanner.FindHumanFireTarget(shooter, shotPosition, shotDirection);
             }
             else
             {
@@ -384,6 +488,7 @@ internal static class AimDodgeRuntime
             var state = FindActive(bot);
             transactionState = state;
             bool applied;
+            string fireSource = remote ? "fika-fire" : "local-fire";
             if (state != null)
             {
                 state.Observe(now, target, camera, GetExpectedObservationGap(), false);
@@ -392,7 +497,7 @@ internal static class AimDodgeRuntime
             }
             else
             {
-                applied = ObserveOrStart(target, camera, now, true, Plugin.Instance.FireDodgeDuration);
+                applied = ObserveOrStart(target, camera, now, true, Plugin.Instance.FireDodgeDuration, fireSource);
                 state = FindActive(bot);
                 transactionState = state;
             }
@@ -412,7 +517,8 @@ internal static class AimDodgeRuntime
             timingCommitted = true;
 
             if (Plugin.Instance.DebugLog)
-                Plugin.Log.LogInfo($"[AimDodge] {bot.ProfileId} fire pressure {(refreshed ? "refreshed" : "started")}; region={target.Region}, duration={Plugin.Instance.FireDodgeDuration:0.00}s, speed={Plugin.Instance.FireDodgeSpeed:0.00}, cooldown={Plugin.Instance.FireDodgeCooldown:0.00}s, active={state != null}, t={now:0.000}.");
+                Plugin.Log.LogInfo($"[AimDodge] {bot.ProfileId} fire pressure {(refreshed ? "refreshed" : "started")}; region={target.Region}, duration={Plugin.Instance.FireDodgeDuration:0.00}s, speed={Plugin.Instance.FireDodgeSpeed:0.00}, cooldown={Plugin.Instance.FireDodgeCooldown:0.00}s, active={state != null}, t={now:0.000}, source={fireSource}.");
+            if (state != null) RecordDebugSource(bot, fireSource, now);
         }
         catch (Exception ex)
         {

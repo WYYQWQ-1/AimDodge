@@ -17,5 +17,6 @@
     <Reference Include="UnityEngine.CoreModule"><HintPath>D:\PureEFTv4.1\EFTv4.1\EscapeFromTarkov_Data\Managed\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.PhysicsModule"><HintPath>D:\PureEFTv4.1\EFTv4.1\EscapeFromTarkov_Data\Managed\UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Assembly-CSharp"><HintPath>D:\PureEFTv4.1\EFTv4.1\EscapeFromTarkov_Data\Managed\Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Fika.Core"><HintPath>D:\PureEFTv4.1\EFTv4.1\BepInEx\plugins\Fika\Fika.Core.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 </Project>

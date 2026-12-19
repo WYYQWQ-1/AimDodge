@@ -107,6 +107,92 @@ internal static class AimScanner
         return null;
     }
 
+    internal static AimObservation? FindViewAimTarget(Player shooter, RemoteAimView view)
+    {
+        if (shooter == null) return null;
+        var forward = view.Forward;
+        if (forward.sqrMagnitude <= 0.000001f) return null;
+        int count = Physics.RaycastNonAlloc(view.Origin, forward, Hits, Plugin.Instance.MaxDistance,
+            AimMask, QueryTriggerInteraction.Ignore);
+        if (count >= MaxHits) return null;
+        Array.Sort(Hits, 0, count, HitComparer);
+        for (int i = 0; i < count; i++)
+        {
+            var collider = Hits[i].collider;
+            if (collider == null) continue;
+            var player = collider.GetComponentInParent<Player>();
+            if (ReferenceEquals(player, shooter) || collider.transform.IsChildOf(shooter.gameObject.transform))
+                continue;
+            var bot = collider.GetComponentInParent<BotOwner>();
+            if (bot == null && player != null) bot = player.GetComponent<BotOwner>();
+            if (bot == null) return null;
+            var botPlayer = bot.GetPlayer;
+            if (bot.IsDead || botPlayer == null) return null;
+            var bodyPart = collider.GetComponentInParent<BodyPartCollider>();
+            if (bodyPart == null) continue;
+            var region = Classify(bodyPart, botPlayer, Hits[i].point);
+            var liveAnchor = GetAnchor(region, bodyPart, botPlayer);
+            if (!TryViewOffset(view, liveAnchor, out var liveOffset)) return null;
+            var referenceAnchor = GetReferenceAnchor(botPlayer);
+            if (!TryViewOffset(view, referenceAnchor, out var viewportOffset)) return null;
+            return CreateObservation(null, bot, region, bodyPart, viewportOffset, liveOffset, botPlayer,
+                false, view.YawSpeed);
+        }
+        return null;
+    }
+
+    internal static AimObservation? FindViewTrackedTarget(BotOwner bot, Player shooter, RemoteAimView view)
+    {
+        var player = bot?.GetPlayer;
+        if (shooter == null || bot == null || bot.IsDead || player == null) return null;
+
+        var bones = player.PlayerBones;
+        AimObservation? best = null;
+        float bestDistance = TrackedTargetRadius * TrackedTargetRadius;
+        TryTrackViewAnchor(view, bot, player, bones?.Head, shooter, ref best, ref bestDistance);
+        TryTrackViewAnchor(view, bot, player, bones?.Ribcage, shooter, ref best, ref bestDistance);
+        TryTrackViewAnchor(view, bot, player, bones?.Pelvis, shooter, ref best, ref bestDistance);
+        return best;
+    }
+
+    private static void TryTrackViewAnchor(RemoteAimView view, BotOwner bot, Player player, BifacialTransform anchor,
+        Player shooter, ref AimObservation? best, ref float bestDistance)
+    {
+        if (anchor?.Original == null) return;
+        var position = anchor.position;
+        if (Vector3.Distance(view.Origin, position) > Plugin.Instance.MaxDistance) return;
+        if (!view.TryWorldToViewport(position, out var viewport) || viewport.z <= 0f) return;
+        var offset = DodgePolicy.CalculateScreenOffset(viewport.x, viewport.y);
+        float screenDistance = offset.X * offset.X + offset.Y * offset.Y;
+        if (screenDistance >= bestDistance
+            || !TryFindBodyHit(view.Origin, position, bot, shooter, out var bodyPart, out var hitPoint)) return;
+        var region = Classify(bodyPart, player, hitPoint);
+        var regionAnchor = GetAnchor(region, bodyPart, player);
+        if (!view.TryWorldToViewport(regionAnchor, out var regionViewport) || regionViewport.z <= 0f) return;
+        var liveOffset = DodgePolicy.CalculateScreenOffset(regionViewport.x, regionViewport.y);
+        float regionDistance = liveOffset.X * liveOffset.X + liveOffset.Y * liveOffset.Y;
+        if (regionDistance >= TrackedTargetRadius * TrackedTargetRadius || regionDistance >= bestDistance) return;
+        var referenceAnchor = GetReferenceAnchor(player);
+        if (!TryViewOffset(view, referenceAnchor, out var referenceOffset)) return;
+        best = CreateObservation(null, bot, region, bodyPart, referenceOffset, liveOffset, player, true,
+            view.YawSpeed);
+        bestDistance = regionDistance;
+    }
+
+    internal static AimObservation? FindViewFireTarget(Player shooter, RemoteAimView view,
+        Vector3 shotPosition, Vector3 shotDirection)
+    {
+        if (shooter == null || shotDirection.sqrMagnitude <= 0.000001f) return null;
+        var rotation = Quaternion.LookRotation(shotDirection);
+        if (TryFindDirectFireTarget(shooter, null, shotPosition, shotDirection, out var direct,
+                out bool resolved, shotPosition, rotation, view.YawSpeed, view)) return direct;
+        if (resolved) return null;
+        if (FindNearShotTarget(shooter, null, shotPosition, shotDirection, out var nearTarget,
+                out bool nearResolved, shotPosition, rotation, view)) return nearTarget;
+        if (!FireTargetGeometry.AllowsCrosshairFallback(resolved, nearResolved)) return null;
+        return FindViewAimTarget(shooter, view);
+    }
+
     internal static AimObservation? FindFireTarget(Player localPlayer, Camera camera,
         Vector3 shotPosition, Vector3 shotDirection)
     {
@@ -123,7 +209,7 @@ internal static class AimScanner
     private static bool TryFindDirectFireTarget(Player localPlayer, Camera camera,
         Vector3 shotPosition, Vector3 shotDirection, out AimObservation? observation,
         out bool resolved, Vector3? rayOrigin = null, Quaternion? rayRotation = null,
-        float yawSpeed = 0f)
+        float yawSpeed = 0f, RemoteAimView? view = null)
     {
         observation = null;
         resolved = false;
@@ -151,7 +237,7 @@ internal static class AimScanner
             var bodyPart = collider.GetComponentInParent<BodyPartCollider>();
             var region = bodyPart != null ? Classify(bodyPart, botPlayer, Hits[i].point) : ClassifyByBone(botPlayer, Hits[i].point);
             return TryCreateHitObservation(camera, localPlayer, rayOrigin, rayRotation, yawSpeed,
-                bot, region, bodyPart, botPlayer, out observation);
+                bot, region, bodyPart, botPlayer, out observation, view);
         }
         return false;
     }
@@ -177,7 +263,8 @@ internal static class AimScanner
 
     private static bool FindNearShotTarget(Player localPlayer, Camera camera,
         Vector3 shotPosition, Vector3 shotDirection, out AimObservation? observation,
-        out bool resolved, Vector3? rayOrigin = null, Quaternion? rayRotation = null)
+        out bool resolved, Vector3? rayOrigin = null, Quaternion? rayRotation = null,
+        RemoteAimView? view = null)
     {
         observation = null;
         resolved = false;
@@ -212,7 +299,7 @@ internal static class AimScanner
                     out var bodyPart, out var hitPoint)) continue;
             var region = Classify(bodyPart, candidate.Player, hitPoint);
             if (TryCreateHitObservation(camera, localPlayer, rayOrigin, rayRotation, 0f,
-                    candidate.Bot, region, bodyPart, candidate.Player, out var candidateObservation))
+                    candidate.Bot, region, bodyPart, candidate.Player, out var candidateObservation, view))
             {
                 observation = candidateObservation;
                 return true;
@@ -234,14 +321,20 @@ internal static class AimScanner
 
     private static bool TryCreateHitObservation(Camera camera, Player shooter, Vector3? rayOrigin,
         Quaternion? rayRotation, float yawSpeed, BotOwner bot, AimRegion region,
-        BodyPartCollider bodyPart, Player player, out AimObservation? observation)
+        BodyPartCollider bodyPart, Player player, out AimObservation? observation,
+        RemoteAimView? view = null)
     {
         observation = null;
         var liveAnchor = GetRegionAnchor(region, bodyPart, player);
         var referenceAnchor = GetReferenceAnchor(player);
         ScreenOffset offset;
         ScreenOffset liveOffset;
-        if (camera != null)
+        if (view.HasValue)
+        {
+            if (!TryViewOffset(view.Value, referenceAnchor, out offset)
+                || !TryViewOffset(view.Value, liveAnchor, out liveOffset)) return false;
+        }
+        else if (camera != null)
         {
             if (!TryCalculateOffset(camera, liveAnchor, out liveOffset)) return false;
             var viewport = camera.WorldToViewportPoint(referenceAnchor);
@@ -256,8 +349,11 @@ internal static class AimScanner
                 return false;
         }
         var anchor = bodyPart?.BodyPartType ?? RegionBodyPart(region);
+        float? cameraYawSpeed = view.HasValue
+            ? view.Value.YawSpeed
+            : camera != null ? (float?)null : yawSpeed;
         observation = CreateObservation(camera, bot, region, anchor, liveAnchor, offset, liveOffset,
-            player, false, camera != null ? (float?)null : yawSpeed);
+            player, false, cameraYawSpeed);
         return true;
     }
 
@@ -377,6 +473,15 @@ internal static class AimScanner
         if (local.z <= 0.001f || !IsFinite(local)) return false;
         offset = DodgePolicy.CalculateScreenOffset(0.5f + local.x / local.z * 0.5f,
             0.5f + local.y / local.z * 0.5f);
+        return true;
+    }
+
+    private static bool TryViewOffset(RemoteAimView view, Vector3 anchor, out ScreenOffset offset)
+    {
+        offset = default;
+        if (!IsFinite(anchor.x) || !IsFinite(anchor.y) || !IsFinite(anchor.z)) return false;
+        if (!view.TryWorldToViewport(anchor, out var viewport) || viewport.z <= 0f) return false;
+        offset = DodgePolicy.CalculateScreenOffset(viewport.x, viewport.y);
         return true;
     }
 

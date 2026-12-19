@@ -15,7 +15,8 @@ using HarmonyLib;
 namespace AimDodge;
 
 #if AIMDODGE_STANDALONE
-[BepInPlugin("com.kirisame.aimdodge", "AI Aim Dodge", "1.0.1")]
+[BepInPlugin("com.kirisame.aimdodge", "AI Aim Dodge", "1.0.2")]
+[BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
 #else
 public sealed class Plugin
@@ -232,6 +233,7 @@ public sealed class Plugin
         _compatibilityBossFollower.SettingChanged += (_, __) => AimDodgeRuntime.ConfigurationChanged();
         _compatibilityBtr.SettingChanged += (_, __) => AimDodgeRuntime.ConfigurationChanged();
         AimDodgeRuntime.Initialize(this);
+        FikaAdapter.TryInitializeCameraLink();
         Log.LogInfo("[AimDodge] Author: Kirisame dish.");
 
 #if AIMDODGE_INTEGRATED
