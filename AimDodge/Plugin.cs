@@ -15,7 +15,7 @@ using HarmonyLib;
 namespace AimDodge;
 
 #if AIMDODGE_STANDALONE
-[BepInPlugin("com.kirisame.aimdodge", "AI Aim Dodge", "1.0.2")]
+[BepInPlugin("com.kirisame.aimdodge", "AI Aim Dodge", "1.0.3")]
 [BepInDependency("com.fika.core", BepInDependency.DependencyFlags.SoftDependency)]
 public sealed class Plugin : BaseUnityPlugin
 #else
@@ -32,7 +32,11 @@ public sealed class Plugin
     private const bool DefaultScourge = true;
 #else
     private const float DefaultCooldown = 2.5f;
+#if AIMDODGE_DIAGNOSTIC
+    private const bool DefaultDebugLog = true;
+#else
     private const bool DefaultDebugLog = false;
+#endif
     private const float DefaultFireDodgeSpeed = 1.5f;
     private const bool DefaultEventRotator = false;
     private const bool DefaultGus = false;
@@ -80,6 +84,7 @@ public sealed class Plugin
     private ConfigEntry<bool> _compatibilityBoss;
     private ConfigEntry<bool> _compatibilityBossFollower;
     private ConfigEntry<bool> _compatibilityBtr;
+    private ConfigEntry<bool> _fikaClientPrediction;
     private Harmony _harmony;
     private Harmony _headHarmony;
     private bool _movementPatchAvailable = true;
@@ -208,6 +213,8 @@ public sealed class Plugin
             new ConfigDescription("Allow AimDodge to take over native boss followers that are not BlackDiv or ISB."));
         _compatibilityBtr = config.Bind(Section, "Compatibility - BTR", false,
             new ConfigDescription("Allow AimDodge to take over BTR bots."));
+        _fikaClientPrediction = config.Bind(Section, "Fika client prediction", true,
+            new ConfigDescription("Let Fika clients start the dodge locally at zero input delay and let the host confirm or correct it. The host still owns the bot state."));
 
         _enabled.SettingChanged += (_, __) => AimDodgeRuntime.ConfigurationChanged();
         _mode.SettingChanged += (_, __) => AimDodgeRuntime.ConfigurationChanged();
@@ -232,9 +239,13 @@ public sealed class Plugin
         _compatibilityBoss.SettingChanged += (_, __) => AimDodgeRuntime.ConfigurationChanged();
         _compatibilityBossFollower.SettingChanged += (_, __) => AimDodgeRuntime.ConfigurationChanged();
         _compatibilityBtr.SettingChanged += (_, __) => AimDodgeRuntime.ConfigurationChanged();
+        _fikaClientPrediction.SettingChanged += (_, __) => FikaAdapter.NotifyClientCapabilityChanged();
         AimDodgeRuntime.Initialize(this);
         FikaAdapter.TryInitializeCameraLink();
         Log.LogInfo("[AimDodge] Author: Kirisame dish.");
+#if AIMDODGE_DIAGNOSTIC
+        Log.LogInfo("[AimDodge] Diagnostic test build: debug logging is forced on.");
+#endif
 
 #if AIMDODGE_INTEGRATED
         _harmony = new Harmony("com.kirisame.eventrotator.aimdodge.movement");
@@ -406,7 +417,11 @@ public sealed class Plugin
     internal float HeadTurnAngle => Clamp(_headTurnAngle?.Value ?? 14f, 0f, 25f);
     internal float HeadTiltAngle => Clamp(_headTiltAngle?.Value ?? 18f, 5f, 30f);
     internal bool FallbackToCrouch => _fallbackToCrouch?.Value ?? true;
+#if AIMDODGE_DIAGNOSTIC
+    internal bool DebugLog => true;
+#else
     internal bool DebugLog => _debugLog?.Value ?? DefaultDebugLog;
+#endif
     internal bool TestMode => _testMode?.Value ?? false;
     internal float TestSwitchInterval => Clamp(_testSwitchInterval?.Value ?? 0.12f, 0.05f, 0.5f);
     internal float TestCooldown => Clamp(_testCooldown?.Value ?? 0.05f, 0f, 1f);
@@ -425,6 +440,7 @@ public sealed class Plugin
     internal float FireDodgeDuration => Clamp(_fireDodgeDuration?.Value ?? 1f, 0.2f, 5f);
     internal float FireDodgeCooldown => Clamp(_fireDodgeCooldown?.Value ?? 30f, 5f, 120f);
     internal float FireDodgeSpeed => Clamp(_fireDodgeSpeed?.Value ?? DefaultFireDodgeSpeed, 1.05f, 2f);
+    internal bool FikaClientPredictionEnabled => _fikaClientPrediction?.Value ?? true;
     internal BotCompatibilityOptions CompatibilityOptions => new()
     {
         BlackDiv = _compatibilityBlackDiv?.Value ?? true,

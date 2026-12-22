@@ -127,6 +127,8 @@ internal sealed class DodgeState
     internal Player Player => _player;
     internal string ProfileId => _profileId;
     internal DodgeKind Kind => _kind;
+    internal int TiltDirection => _tiltDirection;
+    internal int LeanDirection => _leanDirection;
     internal bool IsActive => _active;
     internal bool HasSain => _sain != null;
     internal string LastPoseFailure => _lastPoseFailure;

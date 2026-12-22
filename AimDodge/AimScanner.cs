@@ -107,6 +107,90 @@ internal static class AimScanner
         return null;
     }
 
+    internal static bool TryFindClientAimTarget(Player localPlayer, Camera camera, Func<Player, bool> targetFilter,
+        out Player targetPlayer, out AimObservation observation)
+    {
+        targetPlayer = null;
+        observation = default;
+        if (camera == null || localPlayer == null || targetFilter == null) return false;
+        var ray = camera.ViewportPointToRay(new Vector3(0.5f, 0.5f, 0f));
+        int count = Physics.RaycastNonAlloc(ray, Hits, Plugin.Instance.MaxDistance, AimMask, QueryTriggerInteraction.Ignore);
+        if (count >= MaxHits) return false;
+        Array.Sort(Hits, 0, count, HitComparer);
+        for (int i = 0; i < count; i++)
+        {
+            var collider = Hits[i].collider;
+            if (collider == null) continue;
+            var player = collider.GetComponentInParent<Player>();
+            if (player == null || ReferenceEquals(player, localPlayer)
+                || collider.transform.IsChildOf(localPlayer.gameObject.transform)) continue;
+            if (!targetFilter(player)) return false;
+            var bodyPart = collider.GetComponentInParent<BodyPartCollider>();
+            var region = bodyPart != null ? Classify(bodyPart, player, Hits[i].point)
+                : ClassifyByBone(player, Hits[i].point);
+            var liveAnchor = bodyPart != null ? GetAnchor(region, bodyPart, player) : GetReferenceAnchor(player);
+            if (!TryCalculateOffset(camera, liveAnchor, out var liveOffset)) return false;
+            var referenceAnchor = GetReferenceAnchor(player);
+            var viewport = camera.WorldToViewportPoint(referenceAnchor);
+            if (viewport.z <= 0f) return false;
+            var offset = DodgePolicy.CalculateScreenOffset(viewport.x, viewport.y);
+            var anchor = bodyPart?.BodyPartType ?? RegionBodyPart(region);
+            targetPlayer = player;
+            observation = CreateObservation(camera, null, region, anchor, liveAnchor,
+                offset, liveOffset, player, false);
+            return true;
+        }
+        return false;
+    }
+
+    internal static bool TryFindClientFireTarget(Player localPlayer, Camera camera, Vector3 shotPosition,
+        Vector3 shotDirection, Func<Player, bool> targetFilter, out Player targetPlayer, out AimObservation observation)
+    {
+        targetPlayer = null;
+        observation = default;
+        if (localPlayer == null || targetFilter == null || shotDirection.sqrMagnitude <= 0.000001f) return false;
+        int count = Physics.RaycastNonAlloc(shotPosition, shotDirection, Hits, Plugin.Instance.MaxDistance,
+            AimMask, QueryTriggerInteraction.Ignore);
+        if (count >= MaxHits) return false;
+        Array.Sort(Hits, 0, count, HitComparer);
+        for (int i = 0; i < count; i++)
+        {
+            var collider = Hits[i].collider;
+            if (collider == null) continue;
+            var player = collider.GetComponentInParent<Player>();
+            if (player == null) return false;
+            if (ReferenceEquals(player, localPlayer) || collider.transform.IsChildOf(localPlayer.gameObject.transform))
+                continue;
+            if (!targetFilter(player)) return false;
+            var bodyPart = collider.GetComponentInParent<BodyPartCollider>();
+            var region = bodyPart != null ? Classify(bodyPart, player, Hits[i].point)
+                : ClassifyByBone(player, Hits[i].point);
+            var liveAnchor = bodyPart != null ? GetAnchor(region, bodyPart, player) : GetReferenceAnchor(player);
+            var referenceAnchor = GetReferenceAnchor(player);
+            ScreenOffset offset;
+            ScreenOffset liveOffset;
+            if (camera != null)
+            {
+                if (!TryCalculateOffset(camera, liveAnchor, out liveOffset)) return false;
+                var viewport = camera.WorldToViewportPoint(referenceAnchor);
+                if (viewport.z <= 0f) return false;
+                offset = DodgePolicy.CalculateScreenOffset(viewport.x, viewport.y);
+            }
+            else
+            {
+                var rotation = Quaternion.LookRotation(shotDirection);
+                if (!TryCalculateRayOffset(shotPosition, rotation, referenceAnchor, out offset)
+                    || !TryCalculateRayOffset(shotPosition, rotation, liveAnchor, out liveOffset)) return false;
+            }
+            var anchor = bodyPart?.BodyPartType ?? RegionBodyPart(region);
+            targetPlayer = player;
+            observation = CreateObservation(camera, null, region, anchor, liveAnchor, offset, liveOffset,
+                player, false);
+            return true;
+        }
+        return false;
+    }
+
     internal static AimObservation? FindViewAimTarget(Player shooter, RemoteAimView view)
     {
         if (shooter == null) return null;

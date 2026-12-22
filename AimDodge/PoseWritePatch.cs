@@ -147,14 +147,21 @@ internal static class PoseWritePatch
     internal static void BeforeMovementContextSetTilt(MovementContext __instance, ref float tilt, ref bool force)
     {
         if (!PoseWriteGuard.Active)
-            AimDodgeRuntime.SmoothExternalTilt(GetPlayer(__instance), ref tilt, ref force);
+        {
+            var player = GetPlayer(__instance);
+            AimDodgeRuntime.SmoothExternalTilt(player, ref tilt, ref force);
+            FikaAdapter.OverrideClientSnapshotTilt(player, ref tilt);
+        }
     }
 
     [HarmonyPostfix]
     internal static void AfterMovementContextSetPoseLevel(MovementContext __instance, float poseLevel, bool force)
     {
-        if (!PoseWriteGuard.Active)
-            AimDodgeRuntime.EnforceActivePhysicalPose(MovementContextPlayer(__instance));
+        if (PoseWriteGuard.Active) return;
+        var player = MovementContextPlayer(__instance);
+        AimDodgeRuntime.EnforceActivePhysicalPose(player);
+        FikaAdapter.ObserveClientSnapshotPose(player, poseLevel);
+        FikaAdapter.EnforceClientPredictedPose(player);
     }
 
     [HarmonyPrefix]
@@ -166,7 +173,10 @@ internal static class PoseWritePatch
         if (player == null || player.IsAI || ammo == null || ammo.InitialSpeed <= 0f)
             return;
         if (player.IsYourPlayer)
+        {
             AimDodgeRuntime.OnLocalPlayerShot(player, ammo, shotPosition, shotDirection);
+            FikaAdapter.NotifyClientLocalShot(player, ammo, shotPosition, shotDirection);
+        }
         else if (FikaAdapter.IsAuthority)
             AimDodgeRuntime.OnRemotePlayerShot(player, ammo, shotPosition, shotDirection);
     }

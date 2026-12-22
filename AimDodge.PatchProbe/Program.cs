@@ -127,7 +127,7 @@ internal static class Program
         var pluginVersion = pluginAttribute?.GetType().GetField("Version")?.GetValue(pluginAttribute)
             ?? pluginAttribute?.GetType().GetProperty("Version")?.GetValue(pluginAttribute);
 #if AIMDODGE_STANDALONE
-        Check("Plugin package version is 1.0.2", pluginVersion?.ToString() == "1.0.2");
+        Check("Plugin package version is 1.0.3", pluginVersion?.ToString() == "1.0.3");
         var fikaDependency = Array.Find(pluginType.GetCustomAttributes(false),
             attribute => attribute.GetType().FullName == "BepInEx.BepInDependency"
                 && attribute.GetType().GetProperty("DependencyGUID")?.GetValue(attribute) as string == "com.fika.core");

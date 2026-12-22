@@ -129,6 +129,45 @@ internal static class Program
         Check("limb tracking without lean uses head tilt", limbNoLean.Kind == DodgeKind.HeadTilt && limbNoLean.TiltDirection == -1);
         var limbNoOutput = DodgePolicy.ChooseAdaptive(AimRegion.Limb, 0.1f, 0f, false, false, false, 1);
         Check("limb tracking without outputs stands", limbNoOutput.Kind == DodgeKind.Stand);
+        var singleHead = new[] { new AimPressure(-0.2f, 0f, float.NaN, AimRegion.Head, false) };
+        var singleDecision = MultiAimPolicy.Choose(singleHead, 1, true, true, true, true, 1f, 1f);
+        Check("multi-aim single head aimer uses head tilt away from crosshair",
+            singleDecision.Kind == DodgeKind.HeadTilt && singleDecision.TiltDirection == -1 && singleDecision.LeanDirection == -1);
+        var fireBeatsHead = new[]
+        {
+            new AimPressure(0.1f, 0f, float.NaN, AimRegion.Head, false),
+            new AimPressure(0.4f, 0f, float.NaN, AimRegion.Chest, true)
+        };
+        var firePrimary = MultiAimPolicy.Choose(fireBeatsHead, 2, true, true, true, true, 1f, 1f);
+        Check("multi-aim fire pressure takes priority over a centered head aimer",
+            MultiAimPolicy.SelectPrimary(fireBeatsHead, 2) == 1
+            && firePrimary.Kind == DodgeKind.BodyLean && firePrimary.LeanDirection == 1);
+        var opposed = new[]
+        {
+            new AimPressure(-0.2f, 0f, float.NaN, AimRegion.Head, false),
+            new AimPressure(0.2f, 0f, float.NaN, AimRegion.Head, false)
+        };
+        var opposedQuick = MultiAimPolicy.Choose(opposed, 2, true, true, true, true, 1f, 1f);
+        Check("multi-aim opposite sides prefer a quick crouch pulse",
+            opposedQuick.Kind == DodgeKind.QuickCrouch && opposedQuick.TiltDirection == 0 && opposedQuick.LeanDirection == 0);
+        var opposedCrouch = MultiAimPolicy.Choose(opposed, 2, true, true, true, false, 1f, 1f);
+        Check("multi-aim opposite sides fall back to crouch without quick crouch",
+            opposedCrouch.Kind == DodgeKind.Crouch);
+        var opposedNoPhysical = MultiAimPolicy.Choose(opposed, 2, true, true, false, true, 1f, 1f);
+        Check("multi-aim without physical output merges to the primary aimer's tilt",
+            opposedNoPhysical.Kind == DodgeKind.HeadTilt && opposedNoPhysical.TiltDirection == -1);
+        var opposedHeadNoTilt = MultiAimPolicy.Choose(singleHead, 1, false, true, true, true, 1f, 1f);
+        Check("multi-aim head region without head tilt falls back to body lean",
+            opposedHeadNoTilt.Kind == DodgeKind.BodyLean && opposedHeadNoTilt.TiltDirection == 0 && opposedHeadNoTilt.LeanDirection == -1);
+        var centeredAimers = new[]
+        {
+            new AimPressure(0.4f, 0f, float.NaN, AimRegion.Chest, false),
+            new AimPressure(-0.05f, 0f, float.NaN, AimRegion.Chest, false)
+        };
+        Check("multi-aim primary selection prefers the more centered aimer",
+            MultiAimPolicy.SelectPrimary(centeredAimers, 2) == 1);
+        var liveDirection = MultiAimPolicy.DirectionOf(new AimPressure(-0.2f, 0f, 0.3f, AimRegion.Head, false));
+        Check("multi-aim direction uses the live anchor offset when available", liveDirection == 1);
         var unknown = DodgePolicy.ChooseAdaptive(AimRegion.Unknown, 0f, 0f, false, false, true, -1);
         Check("unknown region uses body lean when available", unknown.Kind == DodgeKind.BodyLean && unknown.LeanDirection == -1);
         Check("crosshair velocity overrides stale offset", DodgePolicy.ChooseAdaptive(AimRegion.Head, -0.2f, 0.5f, false, true, false, -1).TiltDirection == 1);

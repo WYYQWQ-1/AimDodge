@@ -16,5 +16,6 @@
     <Compile Include="..\AimDodge\DodgePolicy.cs" Link="DodgePolicy.cs" />
     <Compile Include="..\AimDodge\BotCompatibilityPolicy.cs" Link="BotCompatibilityPolicy.cs" />
     <Compile Include="..\AimDodge\FireReactionPolicy.cs" Link="FireReactionPolicy.cs" />
+    <Compile Include="..\AimDodge\MultiAimPolicy.cs" Link="MultiAimPolicy.cs" />
   </ItemGroup>
 </Project>

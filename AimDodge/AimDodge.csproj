@@ -9,6 +9,9 @@
     <DefineConstants>$(DefineConstants);AIMDODGE_STANDALONE</DefineConstants>
     <NoWarn>CS0108;CS0114;CS0169;CS0649;CS0162;CS0414;CS8618;CS8632;CS0168</NoWarn>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(AimDodgeDiagnostic)' == 'true'">
+    <DefineConstants>$(DefineConstants);AIMDODGE_DIAGNOSTIC</DefineConstants>
+  </PropertyGroup>
   <ItemGroup>
     <Reference Include="BepInEx"><HintPath>D:\PureEFTv4.1\EFTv4.1\BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>D:\PureEFTv4.1\EFTv4.1\BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
